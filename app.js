@@ -23,17 +23,33 @@ const DOC_COLORS = {
   cancelled: { red: 0.957, green: 0.780, blue: 0.765 }
 };
 
+const STORAGE_KEYS = {
+  accessToken: 'gdocs_access_token',
+  tokenExpires: 'gdocs_token_expires',
+  userEmail: 'gdocs_user_email',
+  userName: 'gdocs_user_name',
+  userPicture: 'gdocs_user_picture',
+  cachedFolderId: 'gdocs_cached_folder_id',
+  cachedNotes: 'gdocs_cached_notes',
+  pendingSession: 'gdocs_pending_session',
+  oauthState: 'gdocs_oauth_state',
+  oauthMode: 'gdocs_oauth_mode',
+  silentBlockedUntil: 'gdocs_silent_auth_blocked_until',
+  lastSilentRedirect: 'gdocs_last_silent_redirect_at'
+};
+
 // Состояние приложения
-let tokenClient = null;
-let accessToken = localStorage.getItem('gdocs_access_token') || null;
-let tokenExpiresAt = localStorage.getItem('gdocs_token_expires') || 0;
-let notesFolderId = null;
+let accessToken = localStorage.getItem(STORAGE_KEYS.accessToken) || null;
+let tokenExpiresAt = Number(localStorage.getItem(STORAGE_KEYS.tokenExpires) || 0);
+let notesFolderId = localStorage.getItem(STORAGE_KEYS.cachedFolderId) || null;
 let notesList = [];
 let activeNote = null;
 let isDirty = false;
 let isLoadingNote = false;
 let noteLoadToken = 0;
 let saveTimeout = null;
+let isAppInitialized = false;
+let isRedirectingToAuth = false;
 const saveQueueByNoteId = new Map();
 
 // DOM Элементы
@@ -79,10 +95,7 @@ const cmDeleteNoteBtn = document.getElementById('cm-delete-note');
 const sessionBanner = document.getElementById('session-banner');
 const sessionRenewBtn = document.getElementById('session-renew-btn');
 
-let refreshTimer = null;
-let tokenRefreshPromise = null;
-
-// --- Локальное резервное копирование черновиков (защита от потери при F5 / сбоях сети) ---
+// --- Локальное резервное копирование черновиков и кеша сессии ---
 function saveLocalDraft(noteId, title, html) {
   if (!noteId) return;
   try {
@@ -111,81 +124,201 @@ function clearLocalDraft(noteId) {
   } catch (_) {}
 }
 
-// --- Проверка необходимости обновления токена ---
-function isTokenExpiringSoon() {
-  if (!accessToken || !tokenExpiresAt) return true;
-  // Если осталось менее 8 минут
-  return Date.now() > (Number(tokenExpiresAt) - 8 * 60 * 1000);
+function saveCachedNotes() {
+  try {
+    localStorage.setItem(STORAGE_KEYS.cachedNotes, JSON.stringify(notesList || []));
+  } catch (_) {}
 }
 
-// Запрос свежего access_token через Google Identity Services с жестким таймаутом
-function requestFreshToken(interactive = false) {
-  if (tokenRefreshPromise) return tokenRefreshPromise;
+function loadCachedNotes() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.cachedNotes);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
 
-  tokenRefreshPromise = new Promise((resolve, reject) => {
-    if (!tokenClient) {
-      tokenRefreshPromise = null;
-      return reject(new Error('Google Auth клиент не готов'));
+function hasCachedWorkspace() {
+  return Boolean(
+    localStorage.getItem(STORAGE_KEYS.userEmail) &&
+    (localStorage.getItem(STORAGE_KEYS.cachedNotes) || localStorage.getItem(STORAGE_KEYS.pendingSession))
+  );
+}
+
+function savePendingSessionState({ autoSave = false } = {}) {
+  try {
+    const hasUnsaved = Boolean(activeNote && (isDirty || hasPendingSave(activeNote.id)));
+    if (activeNote && !isLoadingNote && !noteBodyInput.classList.contains('editor-disabled') && (hasUnsaved || autoSave)) {
+      saveLocalDraft(activeNote.id, noteTitleInput.value, noteBodyInput.innerHTML);
     }
 
-    const emailHint = localStorage.getItem('gdocs_user_email') || '';
-    const prevCallback = tokenClient.callback;
-
-    // Жесткий таймаут: фоновые тихие запросы без клика браузер блокирует за 0.1с,
-    // поэтому не даём промису зависнуть дольше 3.5 секунд. Для интерактивных кликов ждём до 60 секунд.
-    const timeoutMs = interactive ? 60000 : 3500;
-    const timeoutId = setTimeout(() => {
-      tokenClient.callback = prevCallback;
-      tokenRefreshPromise = null;
-      reject(new Error('Время ожидания ответа Google истекло (окно заблокировано браузером)'));
-    }, timeoutMs);
-
-    tokenClient.callback = (resp) => {
-      clearTimeout(timeoutId);
-      tokenClient.callback = prevCallback;
-      tokenRefreshPromise = null;
-
-      if (resp.error) {
-        reject(new Error(resp.error));
-        return;
-      }
-
-      handleTokenResponse(resp);
-      resolve(resp.access_token);
+    const payload = {
+      noteId: activeNote ? activeNote.id : null,
+      note: activeNote ? {
+        id: activeNote.id,
+        name: activeNote.name,
+        modifiedTime: activeNote.modifiedTime,
+        webViewLink: activeNote.webViewLink
+      } : null,
+      autoSave: Boolean(activeNote && (autoSave || hasUnsaved)),
+      searchQuery: searchInput ? searchInput.value : '',
+      filter: currentFilter || 'all',
+      scrollTop: noteBodyInput ? noteBodyInput.scrollTop : 0,
+      timestamp: Date.now()
     };
 
-    try {
-      tokenClient.requestAccessToken({
-        prompt: '', // Пустая строка = без повторного окна согласия/разрешений!
-        hint: emailHint
-      });
-    } catch (err) {
-      clearTimeout(timeoutId);
-      tokenClient.callback = prevCallback;
-      tokenRefreshPromise = null;
-      reject(err);
-    }
-  });
-
-  return tokenRefreshPromise;
+    localStorage.setItem(STORAGE_KEYS.pendingSession, JSON.stringify(payload));
+  } catch (_) {}
 }
 
-// Планирование обновления токена за 5 минут до истечения
-function scheduleTokenRefresh(delayMs) {
-  clearTimeout(refreshTimer);
-  const timeLeft = Number(tokenExpiresAt) - Date.now();
-  const delay = typeof delayMs === 'number' ? delayMs : Math.max(10000, timeLeft - 5 * 60 * 1000);
-
-  refreshTimer = setTimeout(async () => {
-    if (accessToken) {
-      console.log('Плановое обновление токена Google за 5 минут до истечения...');
-      try {
-        await requestFreshToken(false);
-      } catch (err) {
-        console.warn('Фоновое обновление токена отложено до действия пользователя:', err);
-      }
+function consumePendingSessionState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.pendingSession);
+    localStorage.removeItem(STORAGE_KEYS.pendingSession);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (Date.now() - Number(parsed.timestamp || 0)) > 24 * 60 * 60 * 1000) {
+      return null;
     }
-  }, delay);
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+// --- Проверка состояния токена и OAuth 2.0 Redirect ---
+function isTokenValid() {
+  return Boolean(accessToken) && Date.now() < (Number(tokenExpiresAt) - 30 * 1000);
+}
+
+function isTokenExpiringSoon() {
+  if (!isTokenValid()) return true;
+  return Date.now() > (Number(tokenExpiresAt) - 5 * 60 * 1000);
+}
+
+function invalidateAccessToken() {
+  accessToken = null;
+  tokenExpiresAt = 0;
+  localStorage.removeItem(STORAGE_KEYS.accessToken);
+  localStorage.removeItem(STORAGE_KEYS.tokenExpires);
+}
+
+function getRedirectUri() {
+  return window.location.origin + window.location.pathname;
+}
+
+function generateOAuthState() {
+  if (window.crypto && crypto.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+function canAttemptSilentAuth() {
+  const savedEmail = localStorage.getItem(STORAGE_KEYS.userEmail);
+  if (!savedEmail) return false;
+
+  const blockedUntil = Number(sessionStorage.getItem(STORAGE_KEYS.silentBlockedUntil) || 0);
+  if (Date.now() < blockedUntil) return false;
+
+  const lastSilentAt = Number(sessionStorage.getItem(STORAGE_KEYS.lastSilentRedirect) || 0);
+  if (Date.now() - lastSilentAt < 15000) return false;
+
+  return true;
+}
+
+function redirectToGoogleAuth({ silent = false, autoSave = false, prompt = '' } = {}) {
+  if (isRedirectingToAuth) return true;
+
+  if (silent && !canAttemptSilentAuth()) {
+    return false;
+  }
+
+  if (window.location.protocol === 'file:') {
+    showToast('OAuth-авторизация не работает через file://. Откройте сайт по http(s)://', 'error');
+    return false;
+  }
+
+  clearTimeout(saveTimeout);
+  saveTimeout = null;
+  savePendingSessionState({ autoSave });
+
+  const state = generateOAuthState();
+  sessionStorage.setItem(STORAGE_KEYS.oauthState, state);
+  sessionStorage.setItem(STORAGE_KEYS.oauthMode, silent ? 'silent' : 'interactive');
+  if (silent) {
+    sessionStorage.setItem(STORAGE_KEYS.lastSilentRedirect, String(Date.now()));
+  }
+
+  const params = new URLSearchParams({
+    client_id: CLIENT_ID,
+    redirect_uri: getRedirectUri(),
+    response_type: 'token',
+    scope: SCOPES,
+    include_granted_scopes: 'true',
+    state
+  });
+
+  const savedEmail = localStorage.getItem(STORAGE_KEYS.userEmail) || '';
+  if (savedEmail) {
+    params.set('login_hint', savedEmail);
+  }
+
+  if (silent) {
+    params.set('prompt', 'none');
+  } else if (prompt) {
+    params.set('prompt', prompt);
+  }
+
+  isRedirectingToAuth = true;
+  window.location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+  return true;
+}
+
+function consumeOAuthCallbackFromHash() {
+  const hash = window.location.hash;
+  if (!hash || hash.length <= 1) return { handled: false };
+
+  const params = new URLSearchParams(hash.slice(1));
+  const hasToken = params.has('access_token');
+  const hasError = params.has('error');
+  if (!hasToken && !hasError) return { handled: false };
+
+  history.replaceState(null, '', window.location.pathname + window.location.search);
+
+  const returnedState = params.get('state') || '';
+  const expectedState = sessionStorage.getItem(STORAGE_KEYS.oauthState) || '';
+  const oauthMode = sessionStorage.getItem(STORAGE_KEYS.oauthMode) || 'interactive';
+  sessionStorage.removeItem(STORAGE_KEYS.oauthState);
+  sessionStorage.removeItem(STORAGE_KEYS.oauthMode);
+
+  if (expectedState && returnedState !== expectedState) {
+    return {
+      handled: true,
+      error: 'state_mismatch',
+      mode: oauthMode
+    };
+  }
+
+  if (hasError) {
+    return {
+      handled: true,
+      error: params.get('error') || 'oauth_error',
+      errorDescription: params.get('error_description') || '',
+      mode: oauthMode
+    };
+  }
+
+  return {
+    handled: true,
+    access_token: params.get('access_token'),
+    expires_in: Number(params.get('expires_in') || 3600),
+    mode: oauthMode
+  };
 }
 
 // Показ и скрытие баннера истекшей сессии
@@ -201,134 +334,316 @@ function hideSessionExpiredBanner() {
   }
 }
 
-// Интерактивное обновление сессии по клику пользователя (гарантированный user gesture)
-async function renewSessionInteractive() {
-  try {
-    if (sessionRenewBtn) {
-      sessionRenewBtn.disabled = true;
-      sessionRenewBtn.textContent = 'Обновление...';
-    }
-    setSyncStatus('saving', 'Обновление сессии...');
-    await requestFreshToken(true);
-    hideSessionExpiredBanner();
-    showToast('Сессия успешно обновлена!', 'success');
-
-    if (activeNote && isDirty) {
-      await saveActiveNote();
-    } else {
-      setSyncStatus('saved', 'Сохранено');
-    }
-  } catch (err) {
-    console.error('Ошибка ручного обновления сессии:', err);
-    showToast('Не удалось обновить сессию: ' + err.message, 'error');
+function handleSessionExpired({ allowSilentRedirect = true, autoSave = false } = {}) {
+  if (allowSilentRedirect && redirectToGoogleAuth({ silent: true, autoSave })) {
+    return true;
+  }
+  showSessionExpiredBanner();
+  if (activeNote) {
     setSyncStatus('error', 'Сессия истекла — нажмите для сохранения');
-  } finally {
-    if (sessionRenewBtn) {
-      sessionRenewBtn.disabled = false;
-      sessionRenewBtn.textContent = 'Обновить сессию';
-    }
+  }
+  return false;
+}
+
+// Обновление сессии (интерактивно по клику или с попыткой тихого редиректа)
+function renewSessionInteractive({ preferSilent = false, autoSave = true } = {}) {
+  if (sessionRenewBtn) {
+    sessionRenewBtn.disabled = true;
+    sessionRenewBtn.textContent = 'Переход...';
+  }
+  setSyncStatus('saving', 'Обновление сессии...');
+
+  const started = redirectToGoogleAuth({
+    silent: Boolean(preferSilent && canAttemptSilentAuth()),
+    autoSave
+  });
+
+  if (!started && sessionRenewBtn) {
+    sessionRenewBtn.disabled = false;
+    sessionRenewBtn.textContent = 'Обновить сессию';
   }
 }
 
 if (sessionRenewBtn) {
-  sessionRenewBtn.addEventListener('click', renewSessionInteractive);
+  sessionRenewBtn.addEventListener('click', () => {
+    renewSessionInteractive({ preferSilent: false, autoSave: true });
+  });
 }
 
 syncStatusEl.addEventListener('click', () => {
   if (syncStatusEl.classList.contains('error')) {
-    renewSessionInteractive();
+    renewSessionInteractive({ preferSilent: false, autoSave: true });
   }
 });
 
-// --- Инициализация Google Identity Services ---
+// --- Инициализация авторизации через OAuth 2.0 Redirect ---
 async function initGoogleAuth() {
-  if (typeof google === 'undefined') {
-    setTimeout(initGoogleAuth, 100);
+  const callback = consumeOAuthCallbackFromHash();
+
+  if (callback.handled && callback.access_token) {
+    sessionStorage.removeItem(STORAGE_KEYS.silentBlockedUntil);
+    handleTokenResponse(callback);
     return;
   }
 
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CLIENT_ID,
-    scope: SCOPES,
-    callback: handleTokenResponse,
-  });
-
-  // 1. Проверяем, есть ли действующий токен в памяти
-  if (accessToken && Date.now() < Number(tokenExpiresAt)) {
-    scheduleTokenRefresh();
-    onAuthenticated();
-    return;
-  }
-
-  // 2. Если токен истёк, но пользователь ранее уже авторизовывался (есть email)
-  const savedEmail = localStorage.getItem('gdocs_user_email');
-  if (savedEmail) {
-    try {
-      console.log('Попытка тихого восстановления сессии для:', savedEmail);
-      await requestFreshToken(false);
-      return;
-    } catch (err) {
-      console.log('Тихое восстановление сессии отклонено браузером (требуется клик):', err.message);
+  if (callback.handled && callback.error) {
+    if (callback.mode === 'silent') {
+      sessionStorage.setItem(STORAGE_KEYS.silentBlockedUntil, String(Date.now() + 10 * 60 * 1000));
     }
+
+    if (hasCachedWorkspace()) {
+      await restoreCachedWorkspaceWithBanner();
+      if (callback.mode !== 'silent') {
+        showToast('Не удалось войти: ' + callback.error, 'error');
+      }
+      return;
+    }
+
+    showAuthScreen();
+    if (callback.mode !== 'silent' && callback.error !== 'access_denied') {
+      showToast('Не удалось авторизоваться в Google: ' + callback.error, 'error');
+    }
+    return;
+  }
+
+  if (isTokenValid()) {
+    await onAuthenticated();
+    return;
+  }
+
+  // Токен истёк или отсутствует, но пользователь уже авторизовывался ранее
+  if (canAttemptSilentAuth()) {
+    redirectToGoogleAuth({ silent: true, autoSave: false });
+    return;
+  }
+
+  if (hasCachedWorkspace()) {
+    await restoreCachedWorkspaceWithBanner();
+    return;
   }
 
   showAuthScreen();
 }
 
 function handleLogin() {
-  if (!tokenClient) return;
-  const emailHint = localStorage.getItem('gdocs_user_email') || '';
-  tokenClient.requestAccessToken({
-    prompt: '',
-    hint: emailHint
+  sessionStorage.removeItem(STORAGE_KEYS.silentBlockedUntil);
+  redirectToGoogleAuth({
+    silent: false,
+    autoSave: false,
+    prompt: localStorage.getItem(STORAGE_KEYS.userEmail) ? '' : 'select_account'
   });
 }
 
 function handleTokenResponse(resp) {
-  if (resp.error) {
+  if (!resp || resp.error) {
     console.error('Ошибка авторизации:', resp);
-    if (resp.error !== 'popup_closed_by_user' && resp.error !== 'popup_blocked_by_browser') {
-      alert('Не удалось авторизоваться в Google: ' + resp.error);
-    }
     return;
   }
+
   accessToken = resp.access_token;
-  tokenExpiresAt = Date.now() + (resp.expires_in * 1000);
-  localStorage.setItem('gdocs_access_token', accessToken);
-  localStorage.setItem('gdocs_token_expires', tokenExpiresAt);
+  tokenExpiresAt = Date.now() + (Number(resp.expires_in || 3600) * 1000);
+  localStorage.setItem(STORAGE_KEYS.accessToken, accessToken);
+  localStorage.setItem(STORAGE_KEYS.tokenExpires, String(tokenExpiresAt));
   hideSessionExpiredBanner();
-  scheduleTokenRefresh((resp.expires_in - 300) * 1000);
-  onAuthenticated();
+
+  if (!isAppInitialized) {
+    onAuthenticated();
+    return;
+  }
+
+  // При фоновом/кросс-вкладочном обновлении токена не сбрасываем текущую работу и не перезагружаем список
+  if (activeNote && isDirty) {
+    saveActiveNote();
+  } else if (activeNote) {
+    setSyncStatus('saved', 'Сохранено');
+  }
 }
 
 function handleLogout() {
-  accessToken = null;
-  tokenExpiresAt = 0;
-  clearTimeout(refreshTimer);
-  localStorage.removeItem('gdocs_access_token');
-  localStorage.removeItem('gdocs_token_expires');
-  localStorage.removeItem('gdocs_user_email');
-  localStorage.removeItem('gdocs_user_name');
-  localStorage.removeItem('gdocs_user_picture');
+  const tokenToRevoke = accessToken;
+  invalidateAccessToken();
+  isAppInitialized = false;
+  notesFolderId = null;
+  notesList = [];
+  activeNote = null;
+  isDirty = false;
+  clearTimeout(saveTimeout);
+  saveTimeout = null;
+
+  localStorage.removeItem(STORAGE_KEYS.userEmail);
+  localStorage.removeItem(STORAGE_KEYS.userName);
+  localStorage.removeItem(STORAGE_KEYS.userPicture);
+  localStorage.removeItem(STORAGE_KEYS.cachedFolderId);
+  localStorage.removeItem(STORAGE_KEYS.cachedNotes);
+  localStorage.removeItem(STORAGE_KEYS.pendingSession);
+  sessionStorage.removeItem(STORAGE_KEYS.silentBlockedUntil);
+  sessionStorage.removeItem(STORAGE_KEYS.lastSilentRedirect);
+
+  if (tokenToRevoke) {
+    fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`, {
+      method: 'POST',
+      keepalive: true
+    }).catch(() => {});
+  }
+
   hideSessionExpiredBanner();
   showAuthScreen();
 }
 
-async function onAuthenticated() {
+function applyCachedUserProfile() {
+  const cachedName = localStorage.getItem(STORAGE_KEYS.userName);
+  const cachedEmail = localStorage.getItem(STORAGE_KEYS.userEmail);
+  const cachedPicture = localStorage.getItem(STORAGE_KEYS.userPicture);
+  if (cachedName) userName.textContent = cachedName;
+  if (cachedEmail) userEmail.textContent = cachedEmail;
+  if (cachedPicture) userAvatar.src = cachedPicture;
+}
+
+async function restorePendingNoteFromSession(pending) {
+  if (!pending || !pending.noteId) return false;
+
+  const targetNote =
+    notesList.find(n => n.id === pending.noteId) ||
+    pending.note ||
+    { id: pending.noteId, name: 'Заметка' };
+
+  const localDraft = getLocalDraft(pending.noteId);
+
+  if (pending.autoSave && localDraft && typeof localDraft.html === 'string') {
+    activeNote = targetNote;
+    isLoadingNote = false;
+    isDirty = true;
+    renderNotesList(searchInput.value);
+
+    editorEmpty.classList.add('hidden');
+    editorActive.classList.remove('hidden');
+
+    noteTitleInput.value = localDraft.title || targetNote.name || '';
+    noteBodyInput.innerHTML = localDraft.html || '<div><br></div>';
+    setEditorEditable(true);
+    openInDocsBtn.href = targetNote.webViewLink || `https://docs.google.com/document/d/${targetNote.id}/edit`;
+    setFilter(pending.filter || 'all');
+    updateNoteStats();
+    if (typeof pending.scrollTop === 'number') {
+      noteBodyInput.scrollTop = pending.scrollTop;
+    }
+
+    if (isTokenValid()) {
+      await saveActiveNote();
+    } else {
+      setSyncStatus('error', 'Сессия истекла — нажмите для сохранения');
+    }
+    return true;
+  }
+
+  await selectNote(targetNote, {
+    restoreFilter: pending.filter || 'all',
+    restoreScrollTop: pending.scrollTop
+  });
+  return true;
+}
+
+async function restoreCachedWorkspaceWithBanner() {
+  isAppInitialized = true;
   authScreen.classList.add('hidden');
   mainScreen.classList.remove('hidden');
-  await fetchUserProfile();
-  await ensureAppFolder();
-  await loadNotes();
+
+  applyCachedUserProfile();
+  notesList = loadCachedNotes();
+
+  const pending = consumePendingSessionState();
+  if (pending && typeof pending.searchQuery === 'string') {
+    searchInput.value = pending.searchQuery;
+  }
+  renderNotesList(searchInput.value);
+  notesLoadingEl.classList.add('hidden');
+
+  if (pending && pending.noteId) {
+    const targetNote = notesList.find(n => n.id === pending.noteId) || pending.note;
+    const localDraft = getLocalDraft(pending.noteId);
+    if (targetNote && localDraft && typeof localDraft.html === 'string') {
+      activeNote = targetNote;
+      isLoadingNote = false;
+      isDirty = true;
+      renderNotesList(searchInput.value);
+      editorEmpty.classList.add('hidden');
+      editorActive.classList.remove('hidden');
+      noteTitleInput.value = localDraft.title || targetNote.name || '';
+      noteBodyInput.innerHTML = localDraft.html || '<div><br></div>';
+      setEditorEditable(true);
+      openInDocsBtn.href = targetNote.webViewLink || `https://docs.google.com/document/d/${targetNote.id}/edit`;
+      setFilter(pending.filter || 'all');
+      updateNoteStats();
+      if (typeof pending.scrollTop === 'number') {
+        noteBodyInput.scrollTop = pending.scrollTop;
+      }
+      setSyncStatus('error', 'Сессия истекла — нажмите для сохранения');
+    }
+  }
+
+  showSessionExpiredBanner();
+}
+
+async function onAuthenticated() {
+  if (isAppInitialized) {
+    hideSessionExpiredBanner();
+    return;
+  }
+
+  isAppInitialized = true;
+  authScreen.classList.add('hidden');
+  mainScreen.classList.remove('hidden');
+
+  applyCachedUserProfile();
+
+  const cachedNotes = loadCachedNotes();
+  if (cachedNotes.length > 0) {
+    notesList = cachedNotes;
+  }
+
+  const pending = consumePendingSessionState();
+  if (pending && typeof pending.searchQuery === 'string') {
+    searchInput.value = pending.searchQuery;
+  }
+
+  if (notesList.length > 0) {
+    renderNotesList(searchInput.value);
+    notesLoadingEl.classList.add('hidden');
+  }
+
+  const profilePromise = fetchUserProfile();
+
+  if (pending && pending.noteId) {
+    await restorePendingNoteFromSession(pending);
+    await ensureAppFolder();
+    await loadNotes({ background: true });
+    await profilePromise;
+    return;
+  }
+
+  await Promise.all([
+    profilePromise,
+    (async () => {
+      await ensureAppFolder();
+      await loadNotes({ background: cachedNotes.length > 0 });
+    })()
+  ]);
 }
 
 function showAuthScreen() {
+  isAppInitialized = false;
   authScreen.classList.remove('hidden');
   mainScreen.classList.add('hidden');
 }
 
 // --- Google API Helper ---
 async function apiFetch(url, options = {}, isRetry = false) {
+  if (!isTokenValid()) {
+    const hasUnsaved = Boolean(activeNote && (isDirty || hasPendingSave(activeNote.id)));
+    handleSessionExpired({ allowSilentRedirect: !isRetry, autoSave: hasUnsaved });
+    throw new Error('Сессия Google истекла. Обновите вход, чтобы продолжить.');
+  }
+
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     ...(options.headers || {})
@@ -336,24 +651,11 @@ async function apiFetch(url, options = {}, isRetry = false) {
 
   const response = await fetch(url, { ...options, headers });
 
-  // При истечении сессии (401) не разлогиниваемся, а пробуем тихо обновить токен и повторить запрос
-  if (response.status === 401 && !isRetry) {
-    console.warn('Токен Google истек (401). Попытка автоматического обновления токена...');
-    try {
-      await requestFreshToken(false);
-      return await apiFetch(url, options, true);
-    } catch (err) {
-      console.warn('Тихое фоновое обновление токена отклонено браузером (требуется клик):', err.message);
-      showSessionExpiredBanner();
-      setSyncStatus('error', 'Сессия истекла — нажмите для сохранения');
-      throw new Error('Сессия Google истекла. Нажмите «Обновить сессию», чтобы сохранить данные.');
-    }
-  }
-
-  if (response.status === 401 && isRetry) {
-    showSessionExpiredBanner();
-    setSyncStatus('error', 'Сессия истекла — нажмите для сохранения');
-    throw new Error('Сессия истекла. Пожалуйста, обновите вход.');
+  if (response.status === 401) {
+    invalidateAccessToken();
+    const hasUnsaved = Boolean(activeNote && (isDirty || hasPendingSave(activeNote.id)));
+    handleSessionExpired({ allowSilentRedirect: !isRetry, autoSave: hasUnsaved });
+    throw new Error('Сессия Google истекла. Нажмите «Обновить сессию», чтобы сохранить данные.');
   }
 
   if (!response.ok) {
@@ -380,14 +682,14 @@ async function fetchUserProfile() {
     userName.textContent = user.name || 'Пользователь';
     userEmail.textContent = user.email || '';
     if (user.email) {
-      localStorage.setItem('gdocs_user_email', user.email);
+      localStorage.setItem(STORAGE_KEYS.userEmail, user.email);
     }
     if (user.name) {
-      localStorage.setItem('gdocs_user_name', user.name);
+      localStorage.setItem(STORAGE_KEYS.userName, user.name);
     }
     if (user.picture) {
       userAvatar.src = user.picture;
-      localStorage.setItem('gdocs_user_picture', user.picture);
+      localStorage.setItem(STORAGE_KEYS.userPicture, user.picture);
     }
   } catch (err) {
     console.error('Ошибка загрузки профиля:', err);
@@ -396,6 +698,7 @@ async function fetchUserProfile() {
 
 // --- Поиск или создание папки заметок на Google Диске ---
 async function ensureAppFolder() {
+  if (notesFolderId) return notesFolderId;
   try {
     const q = `name = '${FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
     const res = await apiFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`);
@@ -415,25 +718,39 @@ async function ensureAppFolder() {
       const created = await createRes.json();
       notesFolderId = created.id;
     }
+    if (notesFolderId) {
+      localStorage.setItem(STORAGE_KEYS.cachedFolderId, notesFolderId);
+    }
   } catch (err) {
     console.error('Ошибка при поиске папки заметок:', err);
   }
+  return notesFolderId;
 }
 
 // --- Загрузка списка заметок ---
-async function loadNotes() {
-  notesLoadingEl.classList.remove('hidden');
-  notesListEl.innerHTML = '';
+async function loadNotes({ background = false } = {}) {
+  if (!notesFolderId) {
+    await ensureAppFolder();
+  }
+  if (!notesFolderId) return;
+
+  if (!background) {
+    notesLoadingEl.classList.remove('hidden');
+    notesListEl.innerHTML = '';
+  }
   try {
     const q = `'${notesFolderId}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.document'`;
     const res = await apiFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime desc&fields=files(id,name,modifiedTime,webViewLink)`);
     const data = await res.json();
 
     notesList = data.files || [];
-    renderNotesList();
+    saveCachedNotes();
+    renderNotesList(searchInput.value);
   } catch (err) {
     console.error('Ошибка загрузки списка заметок:', err);
-    notesListEl.innerHTML = '<li class="status-msg">Не удалось загрузить заметки.</li>';
+    if (!background && notesList.length === 0) {
+      notesListEl.innerHTML = '<li class="status-msg">Не удалось загрузить заметки.</li>';
+    }
   } finally {
     notesLoadingEl.classList.add('hidden');
   }
@@ -496,6 +813,7 @@ async function createNewNote() {
     const newFile = await res.json();
 
     notesList.unshift(newFile);
+    saveCachedNotes();
     renderNotesList(searchInput.value);
     await selectNote(newFile);
     noteTitleInput.focus();
@@ -693,7 +1011,7 @@ function extractContentAndHighlights(container) {
 }
 
 // --- Выбор и загрузка заметки ---
-async function selectNote(note) {
+async function selectNote(note, options = {}) {
   if (!note) return;
 
   // Если кликнули на уже открытую заметку, которая не находится в процессе загрузки - ничего не делаем
@@ -749,15 +1067,21 @@ async function selectNote(note) {
       return;
     }
 
+    if (doc.title) {
+      note.name = doc.title;
+      noteTitleInput.value = doc.title;
+    }
+
     const localDraft = getLocalDraft(note.id);
     const serverModified = new Date(note.modifiedTime || 0).getTime();
+    const targetFilter = options.restoreFilter || 'all';
 
-    if (localDraft && localDraft.html && localDraft.timestamp > serverModified) {
+    if (localDraft && typeof localDraft.html === 'string' && localDraft.timestamp > serverModified) {
       console.log(`Обнаружен несохранённый локальный черновик для заметки ${note.id}`);
       noteTitleInput.value = localDraft.title || note.name || '';
-      noteBodyInput.innerHTML = localDraft.html;
+      noteBodyInput.innerHTML = localDraft.html || '<div><br></div>';
       setEditorEditable(true);
-      setFilter('all');
+      setFilter(targetFilter);
       updateNoteStats();
       isLoadingNote = false;
       isDirty = true;
@@ -766,12 +1090,16 @@ async function selectNote(note) {
     } else {
       noteBodyInput.innerHTML = renderDocToEditor(doc);
       setEditorEditable(true);
-      setFilter('all');
+      setFilter(targetFilter);
       updateNoteStats();
       isLoadingNote = false;
       isDirty = false;
       setSyncStatus('saved', 'Загружено');
       clearLocalDraft(note.id);
+    }
+
+    if (typeof options.restoreScrollTop === 'number') {
+      noteBodyInput.scrollTop = options.restoreScrollTop;
     }
   } catch (err) {
     if (currentToken !== noteLoadToken || activeNote?.id !== note.id) {
@@ -954,6 +1282,7 @@ async function performSave(noteToSave, newTitle, newContent, highlights) {
       listItem.modifiedTime = noteToSave.modifiedTime;
     }
 
+    saveCachedNotes();
     renderNotesList(searchInput.value);
 
     // Очищаем локальный черновик после успешного сохранения в облаке
@@ -966,7 +1295,8 @@ async function performSave(noteToSave, newTitle, newContent, highlights) {
     }
   } catch (err) {
     console.error(`Ошибка сохранения заметки (${noteId}):`, err);
-    if (activeNote && activeNote.id === noteId) {
+    if (!isRedirectingToAuth && activeNote && activeNote.id === noteId) {
+      isDirty = true;
       if (err.message && err.message.includes('Сессия')) {
         setSyncStatus('error', 'Сессия истекла — нажмите для сохранения');
         showSessionExpiredBanner();
@@ -1007,24 +1337,25 @@ async function manualSave() {
   clearTimeout(saveTimeout);
   saveTimeout = null;
 
-  // Если сессия истекла или токен недействителен, ручное сохранение запускает интерактивное продление
-  if (!accessToken || Date.now() >= Number(tokenExpiresAt)) {
-    console.log('Ручное сохранение при истёкшей сессии: интерактивное обновление токена...');
-    await renewSessionInteractive();
+  // Если сессия истекла, сначала пробуем тихое продление, иначе интерактивное
+  if (!isTokenValid()) {
+    saveLocalDraft(activeNote.id, noteTitleInput.value, noteBodyInput.innerHTML);
+    renewSessionInteractive({ preferSilent: true, autoSave: true });
     return;
   }
 
   saveActiveNote();
 }
 
-// Отложенное сохранение (debounce 1 сек)
+// Отложенное сохранение (debounce 1 сек, при истёкшем токене 2.5 сек чтобы не прерывать ввод)
 function scheduleSave() {
   if (!activeNote || isLoadingNote) return;
   isDirty = true;
   saveLocalDraft(activeNote.id, noteTitleInput.value, noteBodyInput.innerHTML);
   setSyncStatus('saving', 'Сохранение...');
   clearTimeout(saveTimeout);
-  saveTimeout = setTimeout(saveActiveNote, 1000);
+  const delay = isTokenValid() ? 1000 : 2500;
+  saveTimeout = setTimeout(saveActiveNote, delay);
 }
 
 // --- Удаление заметки ---
@@ -1052,6 +1383,7 @@ async function deleteActiveNote() {
     });
 
     notesList = notesList.filter(n => n.id !== noteToDelete.id);
+    saveCachedNotes();
     if (activeNote?.id === noteToDelete.id) {
       activeNote = null;
       editorActive.classList.add('hidden');
@@ -1699,26 +2031,36 @@ window.addEventListener('keydown', (e) => {
   }
 }, { capture: true });
 
-// Автоматическое продление токена во время активной работы пользователя
-let lastActivityCheck = 0;
-function checkAndRenewTokenOnActivity() {
-  const now = Date.now();
-  if (now - lastActivityCheck < 60000) return; // не чаще раза в минуту
-  lastActivityCheck = now;
+// Продление сессии при возвращении на неактивную вкладку, если токен истекает и нет активного ввода
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !isAppInitialized) return;
+  if (!isTokenExpiringSoon()) return;
+  if (isDirty || saveTimeout || saveQueueByNoteId.size > 0) return;
 
-  if (accessToken && isTokenExpiringSoon()) {
-    console.log('Токен истекает менее чем через 8 минут. Продление сессии по действию пользователя...');
-    requestFreshToken(false).catch(err => {
-      console.warn('Автопродление токена отложено:', err);
-    });
+  handleSessionExpired({ allowSilentRedirect: true, autoSave: false });
+});
+
+// Синхронизация токена между открытыми вкладками без сброса работы и перезагрузки списка
+window.addEventListener('storage', (e) => {
+  if (e.key === STORAGE_KEYS.accessToken) {
+    if (e.newValue) {
+      const nextExpires = Number(localStorage.getItem(STORAGE_KEYS.tokenExpires) || 0);
+      handleTokenResponse({
+        access_token: e.newValue,
+        expires_in: Math.max(60, Math.floor((nextExpires - Date.now()) / 1000))
+      });
+    } else if (isAppInitialized) {
+      accessToken = null;
+      tokenExpiresAt = 0;
+      isAppInitialized = false;
+      showAuthScreen();
+    }
   }
-}
+});
 
-window.addEventListener('click', checkAndRenewTokenOnActivity, { passive: true });
-window.addEventListener('keydown', checkAndRenewTokenOnActivity, { passive: true });
-
-// Предупреждение перед закрытием вкладки, если есть несохранённые изменения
+// Предупреждение перед закрытием вкладки, если есть несохранённые изменения (не мешаем OAuth-редиректу)
 window.addEventListener('beforeunload', (e) => {
+  if (isRedirectingToAuth) return;
   if (isDirty || saveQueueByNoteId.size > 0) {
     e.preventDefault();
     e.returnValue = '';
