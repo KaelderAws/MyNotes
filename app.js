@@ -1878,10 +1878,6 @@ noteBodyInput.addEventListener('keydown', (e) => {
 
   e.preventDefault();
 
-  if (autoDateEnabled && lastVisibleLine.isBlock) {
-    updateLineTimestamp(lastVisibleLine.element);
-  }
-
   const newDiv = document.createElement('div');
   const targetSpan = document.createElement('span');
   if (currentFilter === 'done' || currentFilter === 'pending' || currentFilter === 'cancelled') {
@@ -1961,9 +1957,10 @@ noteTitleInput.addEventListener('input', () => {
   if (isLoadingNote) return;
   scheduleSave();
 });
-noteBodyInput.addEventListener('input', () => {
+noteBodyInput.addEventListener('input', (e) => {
   if (isLoadingNote) return;
-  if (autoDateEnabled) {
+  const skipDateTypes = ['insertParagraph', 'insertLineBreak', 'historyUndo', 'historyRedo'];
+  if (autoDateEnabled && !skipDateTypes.includes(e.inputType)) {
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0) {
       const block = getEditableBlockFromNode(sel.anchorNode);
