@@ -1957,6 +1957,23 @@ noteTitleInput.addEventListener('input', () => {
   if (isLoadingNote) return;
   scheduleSave();
 });
+const preInputBlockTexts = new WeakMap();
+
+noteBodyInput.addEventListener('beforeinput', () => {
+  if (isLoadingNote || !autoDateEnabled) return;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  const block = getEditableBlockFromNode(sel.anchorNode);
+  if (!block) return;
+  preInputBlockTexts.set(block, getBlockTextWithoutDates(block));
+  if (block.previousElementSibling) {
+    preInputBlockTexts.set(block.previousElementSibling, getBlockTextWithoutDates(block.previousElementSibling));
+  }
+  if (block.nextElementSibling) {
+    preInputBlockTexts.set(block.nextElementSibling, getBlockTextWithoutDates(block.nextElementSibling));
+  }
+});
+
 noteBodyInput.addEventListener('input', (e) => {
   if (isLoadingNote) return;
   const skipDateTypes = ['insertParagraph', 'insertLineBreak', 'historyUndo', 'historyRedo'];
@@ -1965,7 +1982,12 @@ noteBodyInput.addEventListener('input', (e) => {
     if (sel && sel.rangeCount > 0) {
       const block = getEditableBlockFromNode(sel.anchorNode);
       if (block) {
-        updateLineTimestamp(block);
+        const currentText = getBlockTextWithoutDates(block);
+        const hadPrevText = preInputBlockTexts.has(block);
+        const prevText = preInputBlockTexts.get(block);
+        if (!hadPrevText || prevText !== currentText) {
+          updateLineTimestamp(block);
+        }
       }
     }
   }
