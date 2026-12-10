@@ -79,6 +79,7 @@ const toolBtnPending = document.getElementById('tool-btn-pending');
 const toolBtnCancelled = document.getElementById('tool-btn-cancelled');
 const toolBtnClear = document.getElementById('tool-btn-clear');
 const toolBtnAutoDate = document.getElementById('tool-btn-auto-date');
+const toolBtnClearDates = document.getElementById('tool-btn-clear-dates');
 
 let autoDateEnabled = localStorage.getItem('notes_auto_date') !== 'false';
 const LINE_DATE_REGEX = /\s*\[(\d{2}\.\d{2}(?:\.\d{2,4})?\s+\d{2}:\d{2})\]$/;
@@ -111,6 +112,119 @@ function getEditableBlockFromNode(node) {
     return curr;
   }
   return null;
+}
+
+function isInlineEditorChild(node) {
+  if (!node) return false;
+  if (node.nodeType === Node.TEXT_NODE) return true;
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  if (node.classList.contains('editor-bottom-spacer') || node.classList.contains('notes-list-bottom-spacer')) {
+    return false;
+  }
+  const tag = node.tagName.toLowerCase();
+  return !['div', 'p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'br'].includes(tag);
+}
+
+// Оборачивает голый текстовый/строчный узел в <div>, чтобы автодата работала и на первой строке пустой заметки
+function ensureEditableBlock(node) {
+  const existing = getEditableBlockFromNode(node);
+  if (existing) return existing;
+  if (!node || !noteBodyInput || (node !== noteBodyInput && !noteBodyInput.contains(node))) {
+    return null;
+  }
+
+  let direct = node === noteBodyInput ? null : node;
+  while (direct && direct.parentElement && direct.parentElement !== noteBodyInput) {
+    direct = direct.parentElement;
+  }
+  if (!direct || !isInlineEditorChild(direct)) return null;
+
+  const sel = window.getSelection();
+  const savedRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
+
+  let start = direct;
+  while (start.previousSibling && isInlineEditorChild(start.previousSibling)) {
+    start = start.previousSibling;
+  }
+
+  const wrapper = document.createElement('div');
+  noteBodyInput.insertBefore(wrapper, start);
+  let curr = start;
+  while (curr && isInlineEditorChild(curr)) {
+    const next = curr.nextSibling;
+    wrapper.appendChild(curr);
+    curr = next;
+  }
+
+  if (savedRange && sel) {
+    try {
+      sel.removeAllRanges();
+      sel.addRange(savedRange);
+    } catch (_) {}
+  }
+
+  return wrapper;
+}
+
+function removeLineDate(block) {
+  if (!block || block === noteBodyInput) return false;
+  let changed = false;
+  if (block.hasAttribute('data-date')) {
+    block.removeAttribute('data-date');
+    changed = true;
+  }
+  const legacyDates = block.querySelectorAll('.line-date');
+  if (legacyDates.length > 0) {
+    legacyDates.forEach(el => el.remove());
+    changed = true;
+  }
+  return changed;
+}
+
+function removeDatesInSelection() {
+  if (!noteBodyInput) return;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+
+  const range = sel.getRangeAt(0);
+  if (!noteBodyInput.contains(range.commonAncestorContainer) && range.commonAncestorContainer !== noteBodyInput) {
+    return;
+  }
+
+  let changed = false;
+  if (range.collapsed) {
+    const block = getEditableBlockFromNode(range.startContainer);
+    if (removeLineDate(block)) changed = true;
+  } else {
+    Array.from(noteBodyInput.children).forEach(child => {
+      if (child.classList.contains('editor-bottom-spacer')) return;
+      if (range.intersectsNode(child) && removeLineDate(child)) {
+        changed = true;
+      }
+    });
+  }
+
+  if (changed) {
+    scheduleSave();
+    updateNoteStats();
+  }
+}
+
+function removeAllNoteDates() {
+  if (!noteBodyInput) return;
+  let changed = false;
+  Array.from(noteBodyInput.children).forEach(child => {
+    if (child.classList.contains('editor-bottom-spacer')) return;
+    if (removeLineDate(child)) changed = true;
+  });
+  noteBodyInput.querySelectorAll('.line-date').forEach(el => {
+    el.remove();
+    changed = true;
+  });
+  if (changed) {
+    scheduleSave();
+    updateNoteStats();
+  }
 }
 
 function getBlockTextWithoutDates(block) {
@@ -1734,6 +1848,9 @@ customContextMenu.addEventListener('click', async (e) => {
     case 'status-clear':
       applyStatus('clear');
       break;
+    case 'remove-date':
+      removeDatesInSelection();
+      break;
     case 'cut':
       document.execCommand('cut');
       scheduleSave();
@@ -1951,6 +2068,13 @@ if (toolBtnAutoDate) {
   });
 }
 
+if (toolBtnClearDates) {
+  toolBtnClearDates.addEventListener('mousedown', (e) => e.preventDefault());
+  toolBtnClearDates.addEventListener('click', () => {
+    removeAllNoteDates();
+  });
+}
+
 noteTitleInput.addEventListener('input', () => {
   if (isLoadingNote) return;
   scheduleSave();
@@ -1975,7 +2099,10 @@ noteBodyInput.addEventListener('beforeinput', () => {
 noteBodyInput.addEventListener('input', (e) => {
   if (isLoadingNote) return;
   const sel = window.getSelection();
-  const block = sel && sel.rangeCount > 0 ? getEditableBlockFromNode(sel.anchorNode) : null;
+  let block = sel && sel.rangeCount > 0 ? getEditableBlockFromNode(sel.anchorNode) : null;
+  if (!block && autoDateEnabled && sel && sel.rangeCount > 0) {
+    block = ensureEditableBlock(sel.anchorNode);
+  }
 
   if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
     // Не даём новой пустой строке унаследовать data-date от предыдущей строки

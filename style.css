@@ -453,6 +453,8 @@ body {
   border-color: #cbd5e1;
 }
 .tool-btn.active {
+  background-color: rgba(37, 99, 235, 0.1);
+  color: var(--accent-blue);
   border-color: var(--accent-blue);
   box-shadow: 0 0 0 1px var(--accent-blue);
 }
