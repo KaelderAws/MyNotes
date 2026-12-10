@@ -78,6 +78,92 @@ const toolBtnDone = document.getElementById('tool-btn-done');
 const toolBtnPending = document.getElementById('tool-btn-pending');
 const toolBtnCancelled = document.getElementById('tool-btn-cancelled');
 const toolBtnClear = document.getElementById('tool-btn-clear');
+const toolBtnAutoDate = document.getElementById('tool-btn-auto-date');
+
+let autoDateEnabled = localStorage.getItem('notes_auto_date') !== 'false';
+const LINE_DATE_REGEX = /\s*\[(\d{2}\.\d{2}(?:\.\d{2,4})?\s+\d{2}:\d{2})\]$/;
+
+function formatLineTimestamp(date = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  const day = pad(date.getDate());
+  const month = pad(date.getMonth() + 1);
+  const year = pad(date.getFullYear() % 100);
+  const hours = pad(date.getHours());
+  const mins = pad(date.getMinutes());
+  return `[${day}.${month}.${year} ${hours}:${mins}]`;
+}
+
+function createLineDateElement(tsText) {
+  const span = document.createElement('span');
+  span.className = 'line-date';
+  span.setAttribute('contenteditable', 'false');
+  span.title = `Изменено: ${tsText.replace(/^\[|\]$/g, '')}`;
+  span.textContent = tsText;
+  return span;
+}
+
+function getEditableBlockFromNode(node) {
+  let curr = node && node.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+  while (curr && curr.parentElement && curr.parentElement !== noteBodyInput) {
+    curr = curr.parentElement;
+  }
+  if (curr && curr !== noteBodyInput && curr.parentElement === noteBodyInput) {
+    return curr;
+  }
+  return null;
+}
+
+function getBlockTextWithoutDates(block) {
+  if (!block) return '';
+  let text = '';
+  function walk(n) {
+    if (n.nodeType === Node.TEXT_NODE) {
+      text += n.nodeValue || '';
+      return;
+    }
+    if (n.nodeType === Node.ELEMENT_NODE) {
+      if (n.classList.contains('line-date')) return;
+      for (let child = n.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+    }
+  }
+  walk(block);
+  return text.trim();
+}
+
+function updateLineTimestamp(block) {
+  if (!autoDateEnabled || !block || block === noteBodyInput) return;
+  const existingDates = Array.from(block.querySelectorAll('.line-date'));
+  const hasText = getBlockTextWithoutDates(block).length > 0;
+
+  if (!hasText) {
+    existingDates.forEach(el => el.remove());
+    return;
+  }
+
+  const tsText = formatLineTimestamp();
+  if (existingDates.length > 0) {
+    // Оставляем только одну актуальную метку в конце строки
+    for (let i = 0; i < existingDates.length - 1; i++) {
+      existingDates[i].remove();
+    }
+    const lastDate = existingDates[existingDates.length - 1];
+    if (lastDate.textContent !== tsText) {
+      lastDate.textContent = tsText;
+      lastDate.title = `Изменено: ${tsText.replace(/^\[|\]$/g, '')}`;
+    }
+    return;
+  }
+
+  const dateEl = createLineDateElement(tsText);
+  const lastChild = block.lastChild;
+  if (lastChild && lastChild.nodeType === Node.ELEMENT_NODE && lastChild.tagName.toLowerCase() === 'br') {
+    block.insertBefore(dateEl, lastChild);
+  } else {
+    block.appendChild(dateEl);
+  }
+}
 
 // Правая колонка статистики
 const editorSidebarRight = document.getElementById('editor-sidebar-right');
@@ -710,16 +796,38 @@ function renderDocToEditor(doc) {
   for (const item of doc.body.content) {
     if (!item.paragraph || !item.paragraph.elements) continue;
 
-    let lineHtml = '';
+    const runs = [];
     for (const el of item.paragraph.elements) {
       if (!el.textRun || !el.textRun.content) continue;
+      runs.push({
+        text: el.textRun.content,
+        bgRgb: el.textRun.textStyle?.backgroundColor?.color?.rgbColor
+      });
+    }
+    if (runs.length > 0) {
+      runs[runs.length - 1].text = runs[runs.length - 1].text.replace(/\n$/, '');
+    }
 
-      let content = el.textRun.content;
-      content = content.replace(/\n$/, '');
+    const rawParagraphText = runs.map(r => r.text).join('');
+    const dateMatch = rawParagraphText.match(LINE_DATE_REGEX);
+    let trimLeft = dateMatch ? dateMatch[0].length : 0;
+    for (let i = runs.length - 1; i >= 0 && trimLeft > 0; i--) {
+      if (runs[i].text.length <= trimLeft) {
+        trimLeft -= runs[i].text.length;
+        runs[i].text = '';
+      } else {
+        runs[i].text = runs[i].text.slice(0, runs[i].text.length - trimLeft);
+        trimLeft = 0;
+      }
+    }
+
+    let lineHtml = '';
+    for (const run of runs) {
+      const content = run.text;
       if (content.length === 0) continue;
 
       const escaped = escapeHtml(content).replace(/\n/g, '<br>');
-      const bgRgb = el.textRun.textStyle?.backgroundColor?.color?.rgbColor;
+      const bgRgb = run.bgRgb;
       const hlType = detectHighlightType(bgRgb);
 
       if (hlType === 'done') {
@@ -736,6 +844,11 @@ function renderDocToEditor(doc) {
       } else {
         lineHtml += `<span class="hl-plain">${escaped}</span>`;
       }
+    }
+
+    if (dateMatch && lineHtml) {
+      const tsDisplay = `[${escapeHtml(dateMatch[1])}]`;
+      lineHtml += `<span class="line-date" contenteditable="false" title="Изменено: ${escapeHtml(dateMatch[1])}">${tsDisplay}</span>`;
     }
 
     if (!lineHtml) {
@@ -795,6 +908,17 @@ function extractContentAndHighlights(container) {
     }
 
     if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.classList.contains('line-date')) {
+        const tsText = (node.textContent || '').trim();
+        if (tsText) {
+          if (fullText.length > 0 && !fullText.endsWith(' ') && !fullText.endsWith('\n')) {
+            fullText += ' ';
+          }
+          fullText += tsText;
+        }
+        return;
+      }
+
       const tag = node.tagName.toLowerCase();
       if (tag === 'br') {
         fullText += '\n';
@@ -1252,19 +1376,23 @@ function applyStatus(targetStatus) {
     range = newRange;
   }
 
-  // Если текст не выделен (курсор просто стоит в строке) — выделяем текущую строку
+  // Если текст не выделен (курсор просто стоит в строке) — выделяем текущую строку (без .line-date)
+  let targetBlock = null;
+  let detachedDate = null;
   if (range.collapsed) {
-    let block = range.startContainer;
-    while (block && block.parentElement && block.parentElement !== noteBodyInput) {
-      block = block.parentElement;
-    }
-    if (block && block !== noteBodyInput) {
+    targetBlock = getEditableBlockFromNode(range.startContainer);
+    if (targetBlock) {
+      detachedDate = targetBlock.querySelector('.line-date');
+      if (detachedDate) detachedDate.remove();
+
       const lineRange = document.createRange();
-      lineRange.selectNodeContents(block);
+      lineRange.selectNodeContents(targetBlock);
       sel.removeAllRanges();
       sel.addRange(lineRange);
       range = lineRange;
     }
+  } else {
+    targetBlock = getEditableBlockFromNode(range.startContainer);
   }
 
   // Включаем форматирование через CSS-стили (сохраняет Undo/Redo стек браузера)
@@ -1283,6 +1411,14 @@ function applyStatus(targetStatus) {
       document.execCommand('hiliteColor', false, 'transparent');
     } else {
       document.execCommand('hiliteColor', false, STATUS_COLORS[targetStatus]);
+    }
+  }
+
+  if (targetBlock) {
+    if (detachedDate && !autoDateEnabled) {
+      targetBlock.appendChild(detachedDate);
+    } else if (autoDateEnabled) {
+      updateLineTimestamp(targetBlock);
     }
   }
 
@@ -1359,6 +1495,7 @@ function getSegmentsOfNodes(nodes, container) {
     }
 
     if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.classList.contains('line-date')) return;
       if (node.tagName.toLowerCase() === 'br') return;
       for (let child = node.firstChild; child; child = child.nextSibling) {
         walk(child);
@@ -1393,6 +1530,17 @@ function getLinesFromEditor(container) {
     }
 
     if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.classList.contains('line-date')) {
+        const tsText = (node.textContent || '').trim();
+        if (tsText) {
+          if (fullText.length > 0 && !fullText.endsWith(' ') && !fullText.endsWith('\n')) {
+            fullText += ' ';
+          }
+          fullText += tsText;
+        }
+        return;
+      }
+
       const tag = node.tagName.toLowerCase();
       if (tag === 'div' || tag === 'p' || tag === 'li' || tag.startsWith('h')) {
         flushInline();
@@ -1677,6 +1825,92 @@ function escapeHtml(str) {
 }
 
 // --- Обработка вставки чистого текста ---
+// Перехват Enter в конце последней видимой строки при активном фильтре:
+// добавляем новую строку в самый конец документа (после скрытых элементов)
+function isLineVisibleInEditor(line) {
+  if (!line) return false;
+  if (line.isBlock) {
+    return line.element.style.display !== 'none';
+  }
+  return line.nodes.some(n => n.nodeType !== Node.ELEMENT_NODE || n.style.display !== 'none');
+}
+
+function isCursorAtEndOfLine(range, line) {
+  if (!range || !line || !line.nodes || line.nodes.length === 0) return false;
+  const inside = line.nodes.some(n => n === range.startContainer || (n.contains && n.contains(range.startContainer)));
+  if (!inside) return false;
+
+  const tailRange = document.createRange();
+  tailRange.setStart(range.startContainer, range.startOffset);
+  const lastNode = line.nodes[line.nodes.length - 1];
+  if (line.isBlock) {
+    tailRange.setEnd(line.element, line.element.childNodes.length);
+  } else {
+    tailRange.setEndAfter(lastNode);
+  }
+
+  const frag = tailRange.cloneContents();
+  const temp = document.createElement('div');
+  temp.appendChild(frag);
+  temp.querySelectorAll('.line-date').forEach(el => el.remove());
+  return temp.textContent.trim().length === 0;
+}
+
+noteBodyInput.addEventListener('keydown', (e) => {
+  if (isLoadingNote || !activeNote) return;
+  if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (currentFilter === 'all') return;
+
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
+  const range = sel.getRangeAt(0);
+  if (!noteBodyInput.contains(range.startContainer)) return;
+
+  const lines = getLinesFromEditor(noteBodyInput);
+  let lastVisibleLine = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (isLineVisibleInEditor(lines[i])) {
+      lastVisibleLine = lines[i];
+      break;
+    }
+  }
+  if (!lastVisibleLine || !isCursorAtEndOfLine(range, lastVisibleLine)) return;
+
+  e.preventDefault();
+
+  if (autoDateEnabled && lastVisibleLine.isBlock) {
+    updateLineTimestamp(lastVisibleLine.element);
+  }
+
+  const newDiv = document.createElement('div');
+  const targetSpan = document.createElement('span');
+  if (currentFilter === 'done' || currentFilter === 'pending' || currentFilter === 'cancelled') {
+    targetSpan.style.backgroundColor = STATUS_COLORS[currentFilter];
+    targetSpan.classList.add(`hl-${currentFilter}`);
+  } else {
+    targetSpan.className = 'hl-plain';
+  }
+  targetSpan.appendChild(document.createElement('br'));
+  newDiv.appendChild(targetSpan);
+
+  const spacer = noteBodyInput.querySelector(':scope > .editor-bottom-spacer');
+  if (spacer) {
+    noteBodyInput.insertBefore(newDiv, spacer);
+  } else {
+    noteBodyInput.appendChild(newDiv);
+  }
+
+  const newRange = document.createRange();
+  newRange.setStart(targetSpan, 0);
+  newRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(newRange);
+
+  newDiv.scrollIntoView({ block: 'nearest' });
+  scheduleSave();
+  updateNoteStats();
+});
+
 noteBodyInput.addEventListener('paste', (e) => {
   if (isLoadingNote) {
     e.preventDefault();
@@ -1713,12 +1947,31 @@ deleteNoteBtn.addEventListener('click', deleteActiveNote);
   });
 });
 
+if (toolBtnAutoDate) {
+  toolBtnAutoDate.classList.toggle('active', autoDateEnabled);
+  toolBtnAutoDate.addEventListener('mousedown', (e) => e.preventDefault());
+  toolBtnAutoDate.addEventListener('click', () => {
+    autoDateEnabled = !autoDateEnabled;
+    localStorage.setItem('notes_auto_date', autoDateEnabled ? 'true' : 'false');
+    toolBtnAutoDate.classList.toggle('active', autoDateEnabled);
+  });
+}
+
 noteTitleInput.addEventListener('input', () => {
   if (isLoadingNote) return;
   scheduleSave();
 });
 noteBodyInput.addEventListener('input', () => {
   if (isLoadingNote) return;
+  if (autoDateEnabled) {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const block = getEditableBlockFromNode(sel.anchorNode);
+      if (block) {
+        updateLineTimestamp(block);
+      }
+    }
+  }
   scheduleSave();
   updateNoteStats();
 });
