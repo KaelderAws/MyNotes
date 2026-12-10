@@ -1758,6 +1758,11 @@ customContextMenu.addEventListener('click', async (e) => {
     case 'new-note':
       createNewNote();
       break;
+    case 'export':
+      if (typeof openExportModal === 'function') {
+        openExportModal({ scope: 'current', noteId: activeNote?.id });
+      }
+      break;
     case 'open-docs':
       if (activeNote) {
         window.open(activeNote.webViewLink || `https://docs.google.com/document/d/${activeNote.id}/edit`, '_blank');

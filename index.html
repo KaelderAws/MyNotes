@@ -73,13 +73,29 @@
             </button>
           </div>
 
-          <button id="new-note-btn" class="btn btn-primary w-full">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="12" y1="5" x2="12" y2="19"></line>
-              <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            Новая заметка
-          </button>
+          <div class="sidebar-actions-row">
+            <button id="new-note-btn" class="btn btn-primary sidebar-new-btn">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              Новая заметка
+            </button>
+            <button id="sidebar-import-btn" class="btn btn-secondary sidebar-export-btn" title="Импорт заметок из файла">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+            </button>
+            <button id="sidebar-export-btn" class="btn btn-secondary sidebar-export-btn" title="Экспорт заметок в файл">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </button>
+          </div>
 
           <div class="search-box">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -131,6 +147,15 @@
                 </svg>
               </a>
 
+              <button id="export-note-btn" class="btn btn-secondary" title="Экспорт заметки в файл (Ctrl + E)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <span>Экспорт</span>
+              </button>
+
               <button id="manual-save-btn" class="btn btn-secondary" title="Сохранить (Ctrl + S)">
                 Сохранить
               </button>
@@ -159,9 +184,9 @@
                 <span class="status-indicator cancelled"></span>
                 <span>Отменено</span>
               </button>
-              <button type="button" class="tool-btn btn-status-clear" id="tool-btn-clear" data-status="clear" title="Снять выделение (обычный текст)">
+              <button type="button" class="tool-btn btn-status-clear" id="tool-btn-clear" data-status="clear" title="Снять выделение (Выполняется)">
                 <span class="status-indicator clear"></span>
-                <span>Обычный</span>
+                <span>Выполняется</span>
               </button>
             </div>
             <div class="toolbar-group toolbar-group-right">
@@ -241,7 +266,7 @@
                         <span class="status-indicator clear"></span>
                         <span class="stat-tile-val" id="stat-count-clear">0</span>
                       </div>
-                      <span class="stat-tile-name">Обычный</span>
+                      <span class="stat-tile-name">Выполняется</span>
                     </div>
                   </div>
                 </div>
@@ -306,7 +331,7 @@
       </button>
       <button class="context-menu-item" data-action="status-clear">
         <span class="status-indicator clear"></span>
-        <span class="item-label">Обычный</span>
+        <span class="item-label">Выполняется</span>
         <span class="context-shortcut">Без цвета</span>
       </button>
       <div class="context-menu-divider"></div>
@@ -359,6 +384,14 @@
         </svg>
         <span class="item-label">Новая заметка</span>
       </button>
+      <button class="context-menu-item" data-action="export" id="cm-export-note">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="17 8 12 3 7 8"></polyline>
+          <line x1="12" y1="3" x2="12" y2="15"></line>
+        </svg>
+        <span class="item-label">Экспорт в файл...</span>
+      </button>
       <button class="context-menu-item" data-action="open-docs" id="cm-open-docs">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
@@ -377,9 +410,246 @@
     </div>
   </div>
 
+  <!-- Модальное окно экспорта заметок -->
+  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
+    <div class="export-modal">
+      <div class="export-modal-header">
+        <h2 id="export-modal-title">Экспорт</h2>
+        <button id="export-modal-close" class="btn-icon" title="Закрыть (Esc)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="export-modal-body">
+        <!-- Левая колонка: настройки -->
+        <div class="export-settings-col">
+          <!-- Область выгрузки -->
+          <div class="export-section">
+            <div class="export-section-label">Заметки</div>
+            <div class="export-segmented" id="export-scope-group">
+              <button type="button" class="export-seg-btn active" data-scope="current">Текущая</button>
+              <button type="button" class="export-seg-btn" data-scope="selected">Выбранные</button>
+              <button type="button" class="export-seg-btn" data-scope="all">Все</button>
+            </div>
+
+            <!-- Выбор конкретных заметок -->
+            <div id="export-notes-picker" class="export-notes-picker hidden">
+              <div class="export-picker-toolbar">
+                <input type="text" id="export-notes-search" class="export-picker-search" placeholder="Поиск...">
+                <button type="button" id="export-select-all-btn" class="export-link-btn">Все</button>
+                <button type="button" id="export-deselect-all-btn" class="export-link-btn">Сбросить</button>
+              </div>
+              <div id="export-notes-checklist" class="export-notes-checklist"></div>
+            </div>
+          </div>
+
+          <!-- Формат файла -->
+          <div class="export-section">
+            <div class="export-section-label">Формат</div>
+            <div class="export-format-grid" id="export-format-group">
+              <button type="button" class="export-format-btn active" data-format="md">MD</button>
+              <button type="button" class="export-format-btn" data-format="txt">TXT</button>
+              <button type="button" class="export-format-btn" data-format="html">HTML</button>
+              <button type="button" class="export-format-btn" data-format="json">JSON</button>
+              <button type="button" class="export-format-btn" data-format="csv">CSV</button>
+            </div>
+          </div>
+
+          <!-- Фильтр по статусам -->
+          <div class="export-section">
+            <div class="export-section-header">
+              <span class="export-section-label">Статусы</span>
+              <button type="button" id="export-sync-filter-btn" class="export-link-btn" title="Применить текущий фильтр из редактора">Как в редакторе</button>
+            </div>
+            <div class="export-status-chips" id="export-status-filters">
+              <label class="export-chip active">
+                <input type="checkbox" value="done" checked>
+                <span class="status-indicator done"></span>
+                <span>Выполнено</span>
+              </label>
+              <label class="export-chip active">
+                <input type="checkbox" value="clear" checked>
+                <span class="status-indicator clear"></span>
+                <span>Выполняется</span>
+              </label>
+              <label class="export-chip active">
+                <input type="checkbox" value="pending" checked>
+                <span class="status-indicator pending"></span>
+                <span>Отложено</span>
+              </label>
+              <label class="export-chip active">
+                <input type="checkbox" value="cancelled" checked>
+                <span class="status-indicator cancelled"></span>
+                <span>Отменено</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Опции форматирования -->
+          <div class="export-section">
+            <div class="export-section-label">Параметры</div>
+            <div class="export-options-list">
+              <label class="export-checkbox-row">
+                <input type="checkbox" id="export-opt-title" checked>
+                <span>Заголовок заметки</span>
+              </label>
+              <label class="export-checkbox-row">
+                <input type="checkbox" id="export-opt-dates" checked>
+                <span>Даты строк</span>
+              </label>
+              <label class="export-checkbox-row">
+                <input type="checkbox" id="export-opt-stats" checked>
+                <span>Сводка статистики</span>
+              </label>
+              <label class="export-checkbox-row">
+                <input type="checkbox" id="export-opt-empty">
+                <span>Пустые строки</span>
+              </label>
+            </div>
+
+            <!-- Маркеры статусов (для md/txt) -->
+            <div class="export-field-row" id="export-marker-row">
+              <label for="export-opt-marker">Маркеры статусов</label>
+              <select id="export-opt-marker" class="export-select">
+                <option value="checkbox">Чекбоксы ([x] / [ ] / [~] / [-])</option>
+                <option value="emoji">Эмодзи (✅ / 🔄 / ⏳ / ❌)</option>
+                <option value="tag">Теги ([Выполнено] / [Выполняется])</option>
+                <option value="none">Без маркеров</option>
+              </select>
+            </div>
+
+            <!-- Тема HTML -->
+            <div class="export-field-row hidden" id="export-html-theme-row">
+              <label for="export-opt-html-theme">Тема HTML</label>
+              <select id="export-opt-html-theme" class="export-select">
+                <option value="light">Светлая</option>
+                <option value="dark">Тёмная</option>
+              </select>
+            </div>
+
+            <!-- Режим мульти-экспорта -->
+            <div class="export-field-row hidden" id="export-multi-mode-row">
+              <label for="export-opt-multi-mode">Несколько заметок</label>
+              <select id="export-opt-multi-mode" class="export-select">
+                <option value="single">Один файл</option>
+                <option value="zip">ZIP-архив</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Правая колонка: предпросмотр -->
+        <div class="export-preview-col">
+          <div class="export-preview-header">
+            <div class="export-preview-title-wrap">
+              <span class="export-preview-filename" id="export-preview-meta"></span>
+            </div>
+            <div id="export-html-view-switch" class="export-segmented export-segmented-sm hidden">
+              <button type="button" class="export-seg-btn active" data-view="render">Вид</button>
+              <button type="button" class="export-seg-btn" data-view="code">Код</button>
+            </div>
+          </div>
+
+          <div class="export-preview-box">
+            <pre id="export-preview-pre" class="export-preview-pre"></pre>
+            <iframe id="export-preview-iframe" class="export-preview-iframe hidden" sandbox=""></iframe>
+          </div>
+
+          <!-- Прогресс массовой выгрузки -->
+          <div id="export-progress-wrap" class="export-progress-wrap hidden">
+            <div class="export-progress-text" id="export-progress-text">Подготовка...</div>
+            <div class="export-progress-track">
+              <div class="export-progress-bar" id="export-progress-bar" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="export-modal-footer">
+        <div class="export-footer-info" id="export-footer-info">Выбрано: 1</div>
+        <div class="export-footer-actions">
+          <button type="button" id="export-copy-btn" class="btn btn-secondary">Копировать</button>
+          <button type="button" id="export-download-btn" class="btn btn-primary">
+            <span id="export-download-label">Скачать</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно импорта заметок -->
+  <div id="import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="import-modal">
+      <div class="export-modal-header">
+        <h2 id="import-modal-title">Импорт</h2>
+        <button id="import-modal-close" class="btn-icon" title="Закрыть (Esc)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="import-modal-body">
+        <div id="import-dropzone" class="import-dropzone">
+          <input type="file" id="import-file-input" class="hidden" multiple accept=".md,.txt,.html,.htm,.json,.csv,.zip">
+          <div class="import-dropzone-text">Перетащите файлы сюда или <button type="button" id="import-pick-btn" class="export-link-btn">выберите на диске</button></div>
+          <div class="import-dropzone-hint">Поддерживаются .md, .txt, .html, .json, .csv, .zip</div>
+        </div>
+
+        <div id="import-parsed-section" class="import-parsed-section hidden">
+          <div class="export-section-header">
+            <span class="export-section-label">Распознанные заметки</span>
+            <div style="display: flex; gap: 10px;">
+              <button type="button" id="import-select-all-btn" class="export-link-btn">Все</button>
+              <button type="button" id="import-deselect-all-btn" class="export-link-btn">Сбросить</button>
+            </div>
+          </div>
+
+          <div id="import-notes-list" class="import-notes-list"></div>
+
+          <div class="import-options-row">
+            <label class="export-checkbox-row">
+              <input type="checkbox" id="import-opt-dates" checked>
+              <span>Сохранять даты строк</span>
+            </label>
+
+            <div class="import-target-wrap">
+              <label for="import-opt-mode">Куда:</label>
+              <select id="import-opt-mode" class="export-select import-select-compact">
+                <option value="create">Создать новые заметки</option>
+                <option value="replace">Заменить текущую заметку</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="import-progress-wrap" class="export-progress-wrap hidden">
+          <div class="export-progress-text" id="import-progress-text">Импорт...</div>
+          <div class="export-progress-track">
+            <div class="export-progress-bar" id="import-progress-bar" style="width: 0%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="export-modal-footer">
+        <div class="export-footer-info" id="import-footer-info">Файлы не выбраны</div>
+        <div class="export-footer-actions">
+          <button type="button" id="import-cancel-btn" class="btn btn-secondary">Отмена</button>
+          <button type="button" id="import-run-btn" class="btn btn-primary" disabled>Импортировать</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Плавающее уведомление (Toast) -->
   <div id="app-toast" class="app-toast"></div>
 
   <script src="app.js"></script>
+  <script src="export.js"></script>
+  <script src="import.js"></script>
 </body>
 </html>
