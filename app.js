@@ -79,6 +79,7 @@ const toolBtnPending = document.getElementById('tool-btn-pending');
 const toolBtnCancelled = document.getElementById('tool-btn-cancelled');
 const toolBtnClear = document.getElementById('tool-btn-clear');
 const toolBtnAutoDate = document.getElementById('tool-btn-auto-date');
+const toolBtnClearLineDate = document.getElementById('tool-btn-clear-line-date');
 const toolBtnClearDates = document.getElementById('tool-btn-clear-dates');
 
 let autoDateEnabled = localStorage.getItem('notes_auto_date') !== 'false';
@@ -2065,6 +2066,13 @@ if (toolBtnAutoDate) {
     autoDateEnabled = !autoDateEnabled;
     localStorage.setItem('notes_auto_date', autoDateEnabled ? 'true' : 'false');
     toolBtnAutoDate.classList.toggle('active', autoDateEnabled);
+  });
+}
+
+if (toolBtnClearLineDate) {
+  toolBtnClearLineDate.addEventListener('mousedown', (e) => e.preventDefault());
+  toolBtnClearLineDate.addEventListener('click', () => {
+    removeDatesInSelection();
   });
 }
 
