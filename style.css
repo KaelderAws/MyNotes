@@ -416,7 +416,8 @@ body {
   margin-left: auto;
 }
 
-.line-date {
+#note-body-input > [data-date]::after {
+  content: attr(data-date);
   display: inline-block;
   margin-left: 8px;
   padding: 1px 6px;
@@ -426,6 +427,8 @@ body {
   background-color: rgba(148, 163, 184, 0.12);
   border-radius: 4px;
   user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
   vertical-align: baseline;
   font-variant-numeric: tabular-nums;
 }

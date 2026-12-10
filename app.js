@@ -134,34 +134,18 @@ function getBlockTextWithoutDates(block) {
 
 function updateLineTimestamp(block) {
   if (!autoDateEnabled || !block || block === noteBodyInput) return;
-  const existingDates = Array.from(block.querySelectorAll('.line-date'));
-  const hasText = getBlockTextWithoutDates(block).length > 0;
+  // Мигрируем/очищаем устаревшие span.line-date, если остались в старом черновике
+  block.querySelectorAll('.line-date').forEach(el => el.remove());
 
+  const hasText = getBlockTextWithoutDates(block).length > 0;
   if (!hasText) {
-    existingDates.forEach(el => el.remove());
+    block.removeAttribute('data-date');
     return;
   }
 
   const tsText = formatLineTimestamp();
-  if (existingDates.length > 0) {
-    // Оставляем только одну актуальную метку в конце строки
-    for (let i = 0; i < existingDates.length - 1; i++) {
-      existingDates[i].remove();
-    }
-    const lastDate = existingDates[existingDates.length - 1];
-    if (lastDate.textContent !== tsText) {
-      lastDate.textContent = tsText;
-      lastDate.title = `Изменено: ${tsText.replace(/^\[|\]$/g, '')}`;
-    }
-    return;
-  }
-
-  const dateEl = createLineDateElement(tsText);
-  const lastChild = block.lastChild;
-  if (lastChild && lastChild.nodeType === Node.ELEMENT_NODE && lastChild.tagName.toLowerCase() === 'br') {
-    block.insertBefore(dateEl, lastChild);
-  } else {
-    block.appendChild(dateEl);
+  if (block.getAttribute('data-date') !== tsText) {
+    block.setAttribute('data-date', tsText);
   }
 }
 
@@ -846,16 +830,16 @@ function renderDocToEditor(doc) {
       }
     }
 
+    let dateAttr = '';
     if (dateMatch && lineHtml) {
-      const tsDisplay = `[${escapeHtml(dateMatch[1])}]`;
-      lineHtml += `<span class="line-date" contenteditable="false" title="Изменено: ${escapeHtml(dateMatch[1])}">${tsDisplay}</span>`;
+      dateAttr = ` data-date="[${escapeHtml(dateMatch[1])}]"`;
     }
 
     if (!lineHtml) {
       lineHtml = '<br>';
     }
 
-    html += `<div>${lineHtml}</div>`;
+    html += `<div${dateAttr}>${lineHtml}</div>`;
   }
 
   return html || '<div><br></div>';
@@ -932,8 +916,25 @@ function extractContentAndHighlights(container) {
         fullText += '\n';
       }
 
+      const blockHasDate = isBlock && node.dataset && node.dataset.date && getBlockTextWithoutDates(node).length > 0;
+      let dateAppended = false;
       for (let child = node.firstChild; child; child = child.nextSibling) {
+        if (blockHasDate && !dateAppended && !child.nextSibling && child.nodeType === Node.ELEMENT_NODE && child.tagName.toLowerCase() === 'br') {
+          const tsText = node.dataset.date.trim();
+          if (fullText.length > 0 && !fullText.endsWith(' ') && !fullText.endsWith('\n')) {
+            fullText += ' ';
+          }
+          fullText += tsText;
+          dateAppended = true;
+        }
         traverse(child, hl);
+      }
+      if (blockHasDate && !dateAppended) {
+        const tsText = node.dataset.date.trim();
+        if (fullText.length > 0 && !fullText.endsWith(' ') && !fullText.endsWith('\n')) {
+          fullText += ' ';
+        }
+        fullText += tsText;
       }
     }
   }
@@ -1376,15 +1377,11 @@ function applyStatus(targetStatus) {
     range = newRange;
   }
 
-  // Если текст не выделен (курсор просто стоит в строке) — выделяем текущую строку (без .line-date)
+  // Если текст не выделен (курсор просто стоит в строке) — выделяем текущую строку
   let targetBlock = null;
-  let detachedDate = null;
   if (range.collapsed) {
     targetBlock = getEditableBlockFromNode(range.startContainer);
     if (targetBlock) {
-      detachedDate = targetBlock.querySelector('.line-date');
-      if (detachedDate) detachedDate.remove();
-
       const lineRange = document.createRange();
       lineRange.selectNodeContents(targetBlock);
       sel.removeAllRanges();
@@ -1414,12 +1411,8 @@ function applyStatus(targetStatus) {
     }
   }
 
-  if (targetBlock) {
-    if (detachedDate && !autoDateEnabled) {
-      targetBlock.appendChild(detachedDate);
-    } else if (autoDateEnabled) {
-      updateLineTimestamp(targetBlock);
-    }
+  if (targetBlock && autoDateEnabled) {
+    updateLineTimestamp(targetBlock);
   }
 
   scheduleSave();
@@ -1976,19 +1969,20 @@ noteBodyInput.addEventListener('beforeinput', () => {
 
 noteBodyInput.addEventListener('input', (e) => {
   if (isLoadingNote) return;
-  const skipDateTypes = ['insertParagraph', 'insertLineBreak', 'historyUndo', 'historyRedo'];
-  if (autoDateEnabled && !skipDateTypes.includes(e.inputType)) {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      const block = getEditableBlockFromNode(sel.anchorNode);
-      if (block) {
-        const currentText = getBlockTextWithoutDates(block);
-        const hadPrevText = preInputBlockTexts.has(block);
-        const prevText = preInputBlockTexts.get(block);
-        if (!hadPrevText || prevText !== currentText) {
-          updateLineTimestamp(block);
-        }
-      }
+  const sel = window.getSelection();
+  const block = sel && sel.rangeCount > 0 ? getEditableBlockFromNode(sel.anchorNode) : null;
+
+  if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
+    // Не даём новой пустой строке унаследовать data-date от предыдущей строки
+    if (block && getBlockTextWithoutDates(block).length === 0) {
+      block.removeAttribute('data-date');
+    }
+  } else if (autoDateEnabled && e.inputType !== 'historyUndo' && e.inputType !== 'historyRedo' && block) {
+    const currentText = getBlockTextWithoutDates(block);
+    const hadPrevText = preInputBlockTexts.has(block);
+    const prevText = preInputBlockTexts.get(block);
+    if (!hadPrevText || prevText !== currentText) {
+      updateLineTimestamp(block);
     }
   }
   scheduleSave();
